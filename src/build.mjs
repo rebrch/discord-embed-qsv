@@ -57,7 +57,16 @@ function rule(codec, cap, line) {
     const label = open ? `${a.short} or newer` : start === end ? `${a.short} only` : `${a.short} – ${b.short}`;
     return { label, names: open || start === end ? [a.short] : [a.short, b.short], tags: genTags(a, b, open, start === end) };
   });
-  return { parts, text: parts.map((x) => x.label).join(', ') };
+  // why a range ends: "Encode support removed after Alder/Raptor Lake", or a gap: "No decode on Alder/Raptor Lake"
+  const Cap = cap[0].toUpperCase() + cap.slice(1);
+  const why = runs.flatMap(({ end }, i) => {
+    if (end === list.length - 1) return [];
+    const next = runs[i + 1];
+    if (!next) return [`${Cap} support removed after ${list[end].short}`];
+    const x = list[end + 1], y = list[next.start - 1];
+    return [`No ${cap} on ${x === y ? x.short : `${x.short} – ${y.short}`}`];
+  });
+  return { parts, why, text: parts.map((x) => x.label).join(', ') };
 }
 
 // CPU generation tags for a run of Core platforms, one per platform name: ["7th+"], ["10th*"], ["11th", "14th"]
@@ -202,6 +211,7 @@ function cell(r, cap) {
     ...(x.core
       ? partLines(x.core.parts, color).map((l) => segText(l, { fontSize: 22, fontWeight: 700, color }))
       : [h('div', { display: 'flex', fontSize: 22, fontWeight: 700, color: P.faint }, 'No Core CPU')]),
+    ...(x.core?.why ?? []).map((w) => h('div', { display: 'flex', fontSize: 17, color: P.section }, w)),
     extra('Low-power', x.low), extra('Arc', x.arc));
 }
 
@@ -295,7 +305,8 @@ function page(imgVersion) {
     const extras = [x.low && `<small class="x"><span>Low-power: </span><span>${esc(x.low.text)}${x.low.more ? `<br>${esc(x.low.more)}` : ''}</span></small>`,
       x.arc && `<small class="x"><span>Arc: </span><span>${esc(x.arc.text)}</span></small>`].filter(Boolean).join('');
     const main = x.core ? partLines(x.core.parts, CAP[cap]).map(segHtml).join('<br>') : 'No Core CPU';
-    return `<td><span class="main ${cap}">${main}</span>${extras}</td>`;
+    const why = (x.core?.why ?? []).map((w) => `<small class="why">${esc(w)}</small>`).join('');
+    return `<td><span class="main ${cap}">${main}</span>${why}${extras}</td>`;
   };
   const ruleRows = rows.map((r) => `${r.group ? `
         <tr class="group"><td colspan="3">${esc(r.group)}</td></tr>` : ''}
@@ -360,6 +371,7 @@ function page(imgVersion) {
   .rules small{display:block;color:var(--muted);font-size:13px}
   .rules small.x{display:flex}.rules small.x>span:first-child{white-space:pre}
   .rules td.none{color:var(--faint)}
+  .rules small.why{color:${P.section}}
   .rules tr.group td{padding-top:20px;font-size:15px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:${P.section}}
   ul{list-style:none;margin:0;padding:0}
   li{padding:5px 0;border-bottom:2px solid var(--line)}li small{display:block;color:var(--muted)}

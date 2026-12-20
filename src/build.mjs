@@ -376,6 +376,7 @@ function page(imgVersion) {
   .matrix .cpugen{color:${P.gen};font-weight:700}
   .matrix .full{color:var(--green);font-weight:700}.matrix .dec{color:var(--link);font-weight:700}.matrix .hyb,.matrix .no{color:var(--faint)}
   .src{color:var(--faint);font-size:14px}
+  ul.legend{margin-top:10px;font-size:14px;color:var(--muted)}ul.legend li{border:0;padding:2px 0}ul.legend span{display:inline-block;min-width:32px}
   a{color:var(--link)}
 </style>
 </head>
@@ -407,9 +408,14 @@ function page(imgVersion) {
   <section>
     <details open>
       <summary>Full table by platform</summary>
-      <p class="src">E+D = encode and decode · D = decode only · hyb = Linux hybrid driver only · · = none</p>
       <div class="scroll">${matrix}
       </div>
+      <ul class="legend matrix">
+        <li><span class="full">E+D</span> = encode and decode</li>
+        <li><span class="dec">D</span> = decode only</li>
+        <li><span class="hyb">hyb</span> = Linux hybrid driver only</li>
+        <li><span class="no">·</span> = none</li>
+      </ul>
     </details>
   </section>
   <p class="src">Data: <a href="${C.meta.source.url}">${esc(C.meta.source.name)}</a>, ${esc(C.meta.source.license)}.</p>

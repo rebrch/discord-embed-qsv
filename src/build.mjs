@@ -34,7 +34,7 @@ const linkText = (s) => s.replace(LINK, '$1');
 const linkPlain = (s) => s.replace(LINK, '$1: $2');
 const md2html = (s) => segs(s).map((x) => (x.b ? `<b>${esc(x.t)}</b>` : esc(x.t))).join('')
   .replace(/\[([^\]]+)\]\(&lt;([^)]+?)&gt;\)/g, '<a href="$2">$1</a>');
-const tagline = C.meta.description.find((l) => LINK.test(l)) ?? C.meta.description.at(-1); // the contribution line
+const tagline = C.meta.contribute; // the contribution line (page + image)
 LINK.lastIndex = 0;
 const ogDesc = C.meta.description.map(linkPlain).join('\n');
 
@@ -244,7 +244,7 @@ function card() {
   h('div', { display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', borderLeft: `8px solid ${P.blurple}`, paddingLeft: 22 },
     h('div', { display: 'flex', flexDirection: 'column', gap: 6 },
       h('div', { display: 'flex', fontSize: 54, fontWeight: 800 }, C.meta.title),
-      h('div', { display: 'flex', fontSize: 22, color: P.faint }, linkText(tagline))),
+      h('div', { display: 'flex', fontSize: 22, color: P.faint }, `${linkText(tagline)}. ${C.meta.imageNote}`)),
     h('div', { display: 'flex', fontSize: 20, color: P.faint }, SITE_URL.replace(/^https?:\/\//, ''))),
   // headlines
   panel({ flexDirection: 'row', flexWrap: 'wrap', gap: 14, borderLeft: `6px solid ${P.green}` },

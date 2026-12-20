@@ -54,7 +54,9 @@ Add it to `codecs` with an `id` and a display `name`, then add that id to the `s
 
 - `headlines`: the sentences at the top of the image. Each picks a codec and `encode` or `decode`; the platform in the sentence is filled in from the table.
 - `notes`: the bullet points under the table. `**bold**` works here.
-- `meta.description`: the text under the link in Discord. Links are written `[text](<https://example.com>)`.
+- `meta.description`: the text under the link in Discord, one entry per line. Links are written `[text](<https://example.com>)`.
+- `meta.contribute`: the "not complete" line under the title on the page and in the image (not in the Discord description).
+- `meta.imageNote`: extra text after that line, in the image only.
 
 ## Formatting rules
 

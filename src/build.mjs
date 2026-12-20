@@ -20,6 +20,8 @@ const P = {
   bg: '#313338', panel: '#2B2D31', line: '#1E1F22',
   text: '#F2F3F5', muted: '#B5BAC1', faint: '#949BA4',
   blurple: '#5865F2', link: '#A5ACFF',
+  gen: '#FEE75C',     // CPU generation tags ("7th+")
+  section: '#F47FB0', // sub-section headers (Core, Low-power, Arc GPU, Less common)
   green: '#57F287', yellow: '#FEE75C', orange: '#F0B232', red: '#FF6B6E',
 };
 
@@ -50,11 +52,27 @@ function rule(codec, cap, line) {
   });
   if (!runs.length) return null;
   const parts = runs.map(({ start, end }) => {
-    const a = list[start].short, b = list[end].short;
-    if (end === list.length - 1) return line === 'arc' && start === 0 ? 'all' : `${a} or newer`;
-    return start === end ? `${a} only` : `${a} – ${b}`;
+    const a = list[start], b = list[end], open = end === list.length - 1;
+    if (open && line === 'arc' && start === 0) return { label: 'all', names: [] };
+    const label = open ? `${a.short} or newer` : start === end ? `${a.short} only` : `${a.short} – ${b.short}`;
+    return { label, names: open || start === end ? [a.short] : [a.short, b.short], tags: genTags(a, b, open, start === end) };
   });
-  return { text: parts.join(', '), from: list[runs[0].start], open: runs.at(-1).end === list.length - 1 && runs.length === 1 };
+  return { parts, text: parts.map((x) => x.label).join(', ') };
+}
+
+// CPU generation tags for a run of Core platforms, one per platform name: ["7th+"], ["10th*"], ["11th", "14th"]
+// (a trailing * points to a note)
+function genTags(a, b, open, single) {
+  if (!a.cpuGen) return null;
+  const star = /\*$/.test(open || single ? a.cpuGen : b.cpuGen) ? '*' : '';
+  const split = (g) => {
+    const [x, y] = g.replace(/\*$/, '').split('–');
+    return [x, y === undefined ? x : x.startsWith('Ultra') && !y.startsWith('Ultra') ? `Ultra ${y}` : y];
+  };
+  const [first] = split(a.cpuGen), [, last] = split(b.cpuGen);
+  if (open) return [`${first}+${star}`];
+  if (single) return [`${a.cpuGen.replace(/\*$/, '')}${star}`];
+  return [first, `${last}${star}`];
 }
 const rules = C.codecs.map((c) => ({
   ...c,
@@ -63,14 +81,85 @@ const rules = C.codecs.map((c) => ({
 }));
 const R = Object.fromEntries(rules.map((r) => [r.id, r]));
 
-// "If you want to encode **HEVC**, you need **Kaby Lake** or newer, or any **Arc** card."
-function headline(h) {
-  const r = R[h.codec][h.cap], core = r.core, arc = r.arc;
-  let need = core ? core.text.replace(/^([^,]+?)( or newer| only| –)/, '**$1**$2') : '';
-  if (arc) need += `${need ? ', or ' : ''}${arc.text === 'all' ? 'any **Arc** card' : `an **Arc ${arc.text}**`}`;
-  return `If you want to ${h.cap} **${h.label}**, you need ${need}.`;
+// Merge neighbouring rows of the same codec family (e.g. "VP9 8-bit" + "VP9 10-bit" -> "VP9 8/10-bit") when Core and Arc
+// requirements match for both encode and decode. A low-power difference is kept inline: "Apollo Lake or newer (10-bit: Gemini Lake or newer)".
+const family = (r) => r.name.match(/^(.*) (\d+)-bit$/);
+const same = (a, b) => `${a?.text ?? ''}|${a?.more ?? ''}` === `${b?.text ?? ''}|${b?.more ?? ''}`;
+function mergeRows(list) {
+  const out = [];
+  for (const r of list) {
+    const prev = out.at(-1), f = family(r), pf = prev && (prev.fam ?? family(prev));
+    if (prev && f && pf && f[1] === pf[1] && !r.group
+        && ['encode', 'decode'].every((cap) => ['core', 'arc'].every((l) => same(prev[cap][l], r[cap][l])))) {
+      const bits = [...(prev.bits ?? [pf[2]]), f[2]];
+      const merged = { ...prev, fam: pf, bits, name: `${f[1]} ${bits.join('/')}-bit` };
+      for (const cap of ['encode', 'decode']) {
+        const a = prev[cap].low, b = r[cap].low;
+        // the difference goes on its own line under the Low-power text: "(10-bit: Gemini Lake or newer)"
+        merged[cap] = { ...prev[cap], low: same(a, b) ? a : { text: a ? a.text : 'none', more: `(${f[2]}-bit: ${b ? b.text : 'none'})` } };
+      }
+      out[out.length - 1] = merged;
+    } else out.push(r);
+  }
+  return out;
 }
-const headlines = C.headlines.map((h) => ({ text: headline(h), aside: h.aside }));
+const rows = mergeRows(rules);
+
+// "Which platform is my CPU?": neighbours in the same line with the same cpuGen become one entry
+// ("Haswell + Refresh", "Tiger Lake / Rocket Lake"); example models merge per form factor.
+function platformGroups(line) {
+  const out = [];
+  for (const p of C.platforms.filter((x) => x.line === line)) {
+    const prev = out.at(-1);
+    if (prev && p.cpuGen && prev.cpuGen === p.cpuGen) {
+      const last = prev.names.at(-1);
+      prev.names.push(p.name.startsWith(`${last} `) ? `+ ${p.name.slice(last.length + 1)}` : `/ ${p.name}`);
+      for (const [k, v] of Object.entries(p.cpus)) prev.cpus[k] = prev.cpus[k] ? `${prev.cpus[k]}, ${v}` : v;
+    } else out.push({ names: [p.name], cpuGen: p.cpuGen, cpus: { ...p.cpus } });
+  }
+  return out.map((g) => {
+    const keys = Object.keys(C.formFactors).filter((k) => g.cpus[k]);
+    return { name: g.names.join(' '), cpuGen: g.cpuGen, lines: keys.map((k) => ({ label: keys.length > 1 ? C.formFactors[k] : null, models: g.cpus[k] })) };
+  });
+}
+
+const CAP = { encode: P.green, decode: P.link };
+// A rule part as styled segments: platform names bold, then the CPU generation tag
+function partSegs(x, nameColor, tags = true) {
+  const out = [];
+  let rest = x.label;
+  x.names.forEach((n, k) => {
+    const i = rest.indexOf(n);
+    if (i > 0) out.push({ t: rest.slice(0, i) });
+    out.push({ t: n, b: true, c: nameColor });
+    if (tags && x.tags?.[k]) out.push({ t: x.tags[k], sup: true, c: P.gen }); // badge sits on the name
+    rest = rest.slice(i + n.length);
+  });
+  if (rest) out.push({ t: rest });
+  return out;
+}
+// Several parts joined with ", " kept on the end of the previous part, so a line never starts with a comma
+// Rule parts one per line (comma at the end of all but the last)
+const partLines = (parts, nameColor) => {
+  const all = joinParts(parts, nameColor);
+  return parts.map((_, i) => all.filter((x) => x.part === i));
+};
+// Each part keeps its segments together (`part` id): a range like "Tiger Lake 11th – Alder/Raptor Lake 14th" never wraps inside.
+const joinParts = (parts, nameColor, tags = true) => parts.flatMap((p, i) => {
+  const out = partSegs(p, nameColor, tags).map((x) => ({ ...x, part: i }));
+  if (i < parts.length - 1) out.at(-1).t += ', ';
+  return out;
+});
+// "If you want to encode HEVC, you need Kaby Lake or newer 7th+, or any Arc card."
+function headline(h) {
+  const r = R[h.codec][h.cap], core = r.core, arc = r.arc, c = CAP[h.cap];
+  const out = [{ t: 'If you want to ' }, { t: h.cap, b: true, c }, { t: ' ' }, { t: h.label, b: true, c }, { t: ', you need ' }];
+  if (core) out.push(...joinParts(core.parts, P.text, false));
+  if (arc) out.push({ t: core ? ', or ' : '' }, ...(arc.text === 'all' ? [{ t: 'any ' }, { t: 'Arc', b: true, c: P.text }, { t: ' card' }] : [{ t: 'an ' }, { t: `Arc ${arc.text}`, b: true, c: P.text }]));
+  out.push({ t: '.' });
+  return out;
+}
+const headlines = C.headlines.map((h) => ({ segs: headline(h), aside: h.aside }));
 
 // ---------- image (satori) ----------
 const glyph = (c) => (typeof c === 'string' ? c.replace(/≈/g, '~') : c);
@@ -79,38 +168,67 @@ const rich = (s, style = {}, boldColor = P.text) =>
   h('div', { display: 'flex', flexWrap: 'wrap', ...style },
     segs(s).flatMap((x) => x.t.split(/(?<= )/).map((w) =>
       h('span', x.b ? { fontWeight: 800, color: boldColor, whiteSpace: 'pre' } : { whiteSpace: 'pre' }, w))));
+// styled segments [{t, b, c, sup}] -> wrapping text. Lines only break after a space: punctuation and superscripts
+// stay glued to the word before them. A superscript sits at the top of its word group (no position offsets).
+function segText(list, style = {}) {
+  const words = [];
+  for (const x of list) {
+    const parts = x.sup || x.part !== undefined ? [x.t] : x.t.split(/(?<= )/);
+    for (const w of parts) {
+      const span = h('span', { whiteSpace: 'pre', ...(x.b ? { fontWeight: 800 } : {}), ...(x.c ? { color: x.c } : {}), ...(x.sup ? SUP : {}) }, w);
+      const prev = words.at(-1);
+      const glue = prev && (!/\s$/.test(prev.text) || (x.part !== undefined && x.part === prev.part));
+      if (glue) { prev.spans.push(span); prev.text += w; } else words.push({ spans: [span], text: w, part: x.part });
+    }
+  }
+  return h('div', { display: 'flex', flexWrap: 'wrap', ...style },
+    words.map((g) => (g.spans.length === 1 ? g.spans[0] : h('div', { display: 'flex', alignItems: 'flex-start' }, g.spans))));
+}
+// generation badge: superscript, not bold
+const SUP = { fontSize: 14, fontWeight: 400, marginLeft: 3, marginTop: -1 };
+const groupTitle = (t, pad) => h('div', { display: 'flex', padding: pad, fontSize: 21, fontWeight: 800, letterSpacing: 2, color: P.section }, t.toUpperCase());
 const sectionTitle = (t, extra = {}) => h('div', { display: 'flex', fontSize: 20, fontWeight: 800, letterSpacing: 2, color: P.faint, ...extra }, t.toUpperCase());
 const panel = (style, ...kids) => h('div', { display: 'flex', flexDirection: 'column', background: P.panel, borderRadius: 14, padding: 24, ...style }, ...kids);
 
 function cell(r, cap) {
   const x = r[cap];
-  if (!x.core && !x.low && !x.arc) return h('div', { display: 'flex', flex: 1, fontSize: 20, color: P.faint }, 'Not supported');
+  if (!x.core && !x.low && !x.arc) return h('div', { display: 'flex', flex: 1, flexBasis: 0, fontSize: 20, color: P.faint }, 'Not supported');
   const color = cap === 'encode' ? P.green : P.link;
-  const extras = [x.low && `Low-power: ${x.low.text}`, x.arc && `Arc: ${x.arc.text}`].filter(Boolean).join('  ·  ');
-  return h('div', { display: 'flex', flexDirection: 'column', flex: 1, gap: 2 },
-    h('div', { display: 'flex', fontSize: 22, fontWeight: 700, color: x.core ? color : P.faint }, x.core ? x.core.text : 'No Core CPU'),
-    extras && h('div', { display: 'flex', fontSize: 17, color: P.muted }, extras));
+  // one line per platform range, then Low-power and Arc on their own lines
+  const extra = (label, v) => v && h('div', { display: 'flex', fontSize: 17, color: P.muted },
+    h('div', { display: 'flex', whiteSpace: 'pre' }, `${label}: `),
+    h('div', { display: 'flex', flexDirection: 'column' }, h('div', { display: 'flex' }, v.text), v.more && h('div', { display: 'flex' }, v.more)));
+  return h('div', { display: 'flex', flexDirection: 'column', flex: 1, flexBasis: 0, gap: 2 },
+    ...(x.core
+      ? partLines(x.core.parts, color).map((l) => segText(l, { fontSize: 22, fontWeight: 700, color }))
+      : [h('div', { display: 'flex', fontSize: 22, fontWeight: 700, color: P.faint }, 'No Core CPU')]),
+    extra('Low-power', x.low), extra('Arc', x.arc));
 }
 
 function card() {
-  const rows = [];
-  for (const r of rules) {
-    if (r.group) rows.push(h('div', { display: 'flex', padding: '18px 0 6px' }, sectionTitle(r.group, { fontSize: 16 })));
-    rows.push(h('div', { display: 'flex', alignItems: 'baseline', gap: 18, padding: '9px 0', borderBottom: `2px solid ${P.line}` },
+  const tableRows = [];
+  for (const r of rows) {
+    if (r.group) tableRows.push(groupTitle(r.group, '20px 0 6px'));
+    tableRows.push(h('div', { display: 'flex', alignItems: 'baseline', gap: 18, padding: '9px 0', borderBottom: `2px solid ${P.line}` },
       h('div', { display: 'flex', width: 190, fontSize: 22, fontWeight: 800, color: P.text }, r.name),
       cell(r, 'encode'), cell(r, 'decode')));
   }
   const plat = [];
   for (const [line, label] of Object.entries(C.lines)) {
-    plat.push(h('div', { display: 'flex', padding: plat.length ? '14px 0 4px' : '0 0 4px' }, sectionTitle(label, { fontSize: 16 })));
-    for (const p of C.platforms.filter((x) => x.line === line)) {
+    const title = groupTitle(label, plat.length ? '16px 0 4px' : '0 0 4px');
+    const note = C.lineNotes?.[line];
+    plat.push(note ? h('div', { display: 'flex', alignItems: 'baseline', gap: 10 }, title,
+      h('div', { display: 'flex', fontSize: 18, fontWeight: 600, color: P.section }, note)) : title);
+    for (const g of platformGroups(line)) {
       plat.push(h('div', { display: 'flex', flexDirection: 'column', padding: '5px 0', borderBottom: `2px solid ${P.line}` },
-        h('div', { display: 'flex', fontSize: 19, fontWeight: 700, color: P.text }, p.name),
-        h('div', { display: 'flex', fontSize: 16, color: P.muted }, p.cpus)));
+        segText([{ t: g.name, b: true, c: P.text }, ...(g.cpuGen ? [{ t: g.cpuGen, sup: true, c: P.gen }] : [])], { fontSize: 19 }),
+        ...g.lines.map((l) => h('div', { display: 'flex', fontSize: 16, color: P.muted, gap: 8 },
+          l.label && h('div', { display: 'flex', width: 66, color: P.faint }, l.label),
+          h('div', { display: 'flex', flex: 1 }, l.models)))));
     }
   }
   return h('div', {
-    display: 'flex', flexDirection: 'column', width: 1600, background: P.bg, color: P.text,
+    display: 'flex', flexDirection: 'column', width: 1800, background: P.bg, color: P.text,
     fontFamily: 'Inter', padding: 44, gap: 24, boxSizing: 'border-box',
   },
   h('div', { display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', borderLeft: `8px solid ${P.blurple}`, paddingLeft: 22 },
@@ -120,20 +238,24 @@ function card() {
     h('div', { display: 'flex', fontSize: 20, color: P.faint }, SITE_URL.replace(/^https?:\/\//, ''))),
   // headlines
   panel({ flexDirection: 'row', flexWrap: 'wrap', gap: 14, borderLeft: `6px solid ${P.green}` },
-    ...headlines.map((x) => h('div', { display: 'flex', flexDirection: 'column', width: 710 },
-      rich(x.text, { fontSize: 25, color: P.muted }, P.text),
+    ...headlines.map((x) => h('div', { display: 'flex', flexDirection: 'column', width: 790 },
+      segText(x.segs, { fontSize: 25, color: P.muted }),
       x.aside && h('div', { display: 'flex', fontSize: 18, color: P.faint }, `(${x.aside})`)))),
   h('div', { display: 'flex', gap: 24 },
     panel({ flex: 1 },
       h('div', { display: 'flex', gap: 18, paddingBottom: 10, borderBottom: `3px solid ${P.line}` },
         h('div', { display: 'flex', width: 190, fontSize: 18, fontWeight: 800, letterSpacing: 2, color: P.faint }, 'CODEC'),
-        h('div', { display: 'flex', flex: 1, fontSize: 18, fontWeight: 800, letterSpacing: 2, color: P.green }, 'TO ENCODE, YOU NEED'),
-        h('div', { display: 'flex', flex: 1, fontSize: 18, fontWeight: 800, letterSpacing: 2, color: P.link }, 'TO DECODE, YOU NEED')),
-      ...rows),
-    panel({ width: 470 }, sectionTitle('Which platform is my CPU?', { marginBottom: 12 }), ...plat)),
-  panel({ gap: 6 },
-    ...C.notes.map((n) => rich(`•  ${n}`, { fontSize: 19, color: P.muted }, P.text)),
-    h('div', { display: 'flex', fontSize: 16, color: P.faint, marginTop: 6 }, `Data: ${C.meta.source.name} (${C.meta.source.license}).`)));
+        h('div', { display: 'flex', flex: 1, flexBasis: 0, fontSize: 18, fontWeight: 800, letterSpacing: 2, color: P.green }, 'TO ENCODE, YOU NEED'),
+        h('div', { display: 'flex', flex: 1, flexBasis: 0, fontSize: 18, fontWeight: 800, letterSpacing: 2, color: P.link }, 'TO DECODE, YOU NEED')),
+      ...tableRows,
+      // notes sit in the free space under the table, as a bulleted list with hanging indent
+      h('div', { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 22 },
+        ...C.notes.map((n) => h('div', { display: 'flex', gap: 10 },
+          h('div', { display: 'flex', fontSize: 18, color: P.faint }, '•'),
+          rich(n, { flex: 1, fontSize: 18, color: P.muted }, P.text))),
+        h('div', { display: 'flex', fontSize: 15, color: P.faint, marginTop: 4 }, `Data: ${C.meta.source.name} (${C.meta.source.license}).`))),
+    panel({ width: 515 }, sectionTitle('Which platform is my CPU?', { marginBottom: 12 }), ...plat)),
+  );
 }
 
 async function font(pkg, file) {
@@ -146,32 +268,49 @@ async function renderPng() {
     { name: 'Inter', data: await font('inter', 'inter-latin-800-normal.woff'), weight: 800 },
     { name: 'Mono', data: await font('jetbrains-mono', 'jetbrains-mono-latin-700-normal.woff'), weight: 700 },
   ];
-  const svg = await satori(card(), { width: 1600, fonts });
+  const svg = await satori(card(), { width: 1800, fonts });
   return new Resvg(svg, { background: P.bg, fitTo: { mode: 'original' } }).render().asPng();
 }
 
 // ---------- index.html ----------
 function page(imgVersion) {
   const img = `${SITE_URL}/card.png?v=${imgVersion}`;
+  const segHtml = (list) => {
+    const out = [];
+    list.forEach((x, i) => {
+      if (x.part !== undefined && list[i - 1]?.part !== x.part) out.push('<span class="part">');
+      out.push(segOne(x));
+      if (x.part !== undefined && list[i + 1]?.part !== x.part) out.push('</span>');
+    });
+    return out.join('');
+  };
+  const segOne = (x) => {
+    const st = x.c ? ` style="color:${x.c}"` : '';
+    if (x.sup) return `<sup class="gen">${esc(x.t)}</sup>`;
+    return x.b ? `<b${st}>${esc(x.t)}</b>` : x.c ? `<span${st}>${esc(x.t)}</span>` : esc(x.t);
+  };
   const cellHtml = (r, cap) => {
     const x = r[cap];
     if (!x.core && !x.low && !x.arc) return '<td class="none">Not supported</td>';
-    const extras = [x.low && `Low-power: ${esc(x.low.text)}`, x.arc && `Arc: ${esc(x.arc.text)}`].filter(Boolean).join(' · ');
-    return `<td><span class="main ${cap}">${x.core ? esc(x.core.text) : 'No Core CPU'}</span>${extras ? `<small>${extras}</small>` : ''}</td>`;
+    const extras = [x.low && `<small class="x"><span>Low-power: </span><span>${esc(x.low.text)}${x.low.more ? `<br>${esc(x.low.more)}` : ''}</span></small>`,
+      x.arc && `<small class="x"><span>Arc: </span><span>${esc(x.arc.text)}</span></small>`].filter(Boolean).join('');
+    const main = x.core ? partLines(x.core.parts, CAP[cap]).map(segHtml).join('<br>') : 'No Core CPU';
+    return `<td><span class="main ${cap}">${main}</span>${extras}</td>`;
   };
-  const ruleRows = rules.map((r) => `${r.group ? `
+  const ruleRows = rows.map((r) => `${r.group ? `
         <tr class="group"><td colspan="3">${esc(r.group)}</td></tr>` : ''}
         <tr><th>${esc(r.name)}</th>${cellHtml(r, 'encode')}${cellHtml(r, 'decode')}</tr>`).join('');
   const platList = Object.entries(C.lines).map(([line, label]) => `
-        <h3>${esc(label)}</h3>
-        <ul>${C.platforms.filter((p) => p.line === line).map((p) => `
-          <li><b>${esc(p.name)}</b><small>${esc(p.cpus)}</small></li>`).join('')}
+        <h3>${esc(label)}${C.lineNotes?.[line] ? ` <span class="note">${esc(C.lineNotes[line])}</span>` : ''}</h3>
+        <ul>${platformGroups(line).map((g) => `
+          <li><b>${esc(g.name)}</b>${g.cpuGen ? `<sup class="gen">${esc(g.cpuGen)}</sup>` : ''}${g.lines.map((l) => `
+            <small>${l.label ? `<span class="ff">${esc(l.label)}</span>` : ''}${esc(l.models)}</small>`).join('')}</li>`).join('')}
         </ul>`).join('');
   const SYM = { full: ['E+D', 'full'], dec: ['D', 'dec'], hyb: ['hyb', 'hyb'] };
   const matrix = `
         <table class="matrix">
-          <tr><th>Platform</th><th>GPU gen</th>${C.codecs.map((c) => `<th>${esc(c.name)}</th>`).join('')}</tr>${C.platforms.map((p) => `
-          <tr><th>${esc(p.name)}</th><td>${esc(p.gpu)}</td>${C.codecs.map((c) => {
+          <tr><th>Platform</th><th class="cpugen">CPU gen</th><th>Graphics gen</th>${C.codecs.map((c) => `<th>${esc(c.name)}</th>`).join('')}</tr>${C.platforms.map((p) => `
+          <tr><th>${esc(p.name)}</th><td class="cpugen">${esc(p.cpuGen ?? '—')}</td><td>${esc(p.gpu)}</td>${C.codecs.map((c) => {
     const v = SYM[p.s[c.id]];
     return v ? `<td class="${v[1]}">${v[0]}</td>` : '<td class="no">·</td>';
   }).join('')}</tr>`).join('')}
@@ -199,34 +338,42 @@ function page(imgVersion) {
     --blurple:${P.blurple};--link:${P.link};--yellow:${P.yellow};--red:${P.red};--green:${P.green}}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 "gg sans","Noto Sans",Inter,system-ui,sans-serif}
-  main{max-width:1240px;margin:0 auto;padding:32px 20px 48px}
+  main{max-width:1440px;margin:0 auto;padding:32px 20px 48px}
   header{border-left:6px solid var(--blurple);padding-left:18px;margin-bottom:24px}
   h1{margin:0;font-size:clamp(28px,4vw,42px);font-weight:800}
   header p{margin:4px 0 0;color:var(--faint)}
   section{background:var(--panel);border-radius:12px;padding:20px;margin-bottom:20px}
   h2{margin:0 0 10px;font-size:14px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
-  h3{margin:14px 0 4px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+  h3{margin:16px 0 4px;font-size:15px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:${P.section}}
   .headlines{border-left:5px solid var(--green);display:grid;grid-template-columns:1fr 1fr;gap:10px 24px;font-size:18px;color:var(--muted)}
   @media (max-width:800px){.headlines{grid-template-columns:1fr}}
-  .headlines p{margin:0}.headlines b{color:var(--text)}.headlines small{display:block;color:var(--faint);font-size:14px}
-  .grid{display:grid;grid-template-columns:1fr 360px;gap:20px;align-items:start}
+  .headlines p{margin:0}.headlines small{display:block;color:var(--faint);font-size:14px}
+  .grid{display:grid;grid-template-columns:1fr 440px;gap:20px;align-items:start}
   @media (max-width:950px){.grid{grid-template-columns:1fr}}
   table{width:100%;border-collapse:collapse}
   .rules th,.rules td{padding:8px 12px 8px 0;border-bottom:2px solid var(--line);text-align:left;vertical-align:baseline}
   .rules thead th{font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint)}
   .rules thead th.encode{color:var(--green)}.rules thead th.decode{color:var(--link)}
   .rules tbody th{white-space:nowrap}
+  @media (min-width:1100px){.rules .part{white-space:nowrap}}
   .main{font-weight:700}.main.encode{color:var(--green)}.main.decode{color:var(--link)}
   .rules small{display:block;color:var(--muted);font-size:13px}
+  .rules small.x{display:flex}.rules small.x>span:first-child{white-space:pre}
   .rules td.none{color:var(--faint)}
-  .rules tr.group td{padding-top:18px;font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+  .rules tr.group td{padding-top:20px;font-size:15px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:${P.section}}
   ul{list-style:none;margin:0;padding:0}
-  li{padding:5px 0;border-bottom:2px solid var(--line)}li b{display:block}li small{color:var(--muted)}
-  .notes p{margin:0 0 6px;color:var(--muted)}.notes b{color:var(--text)}
+  li{padding:5px 0;border-bottom:2px solid var(--line)}li small{display:block;color:var(--muted)}
+  h3 .note{text-transform:none;letter-spacing:0;font-weight:600;font-size:13px}
+  sup.gen{color:${P.gen};font-weight:400;font-size:.68em;margin-left:2px;white-space:nowrap}
+  li small .ff{display:inline-block;width:62px;color:var(--faint)}
+  ul.notes{list-style:disc;padding-left:20px;margin-top:16px;font-size:14px;color:var(--muted)}ul.notes li{border:0;padding:3px 0}ul.notes li::marker{color:var(--faint)}.notes b{color:var(--text)}
   details summary{cursor:pointer;font-weight:700}
   .scroll{overflow-x:auto;margin-top:12px}
   .matrix{font-size:13px}.matrix th,.matrix td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:center;white-space:nowrap}
   .matrix tr th:first-child{text-align:left}
+  /* every other codec column shaded (codecs start at column 4), so a column is easy to follow */
+  .matrix tr>:nth-child(2n+5){background:rgba(255,255,255,.045)}
+  .matrix .cpugen{color:${P.gen};font-weight:700}
   .matrix .full{color:var(--green);font-weight:700}.matrix .dec{color:var(--link);font-weight:700}.matrix .hyb,.matrix .no{color:var(--faint)}
   .src{color:var(--faint);font-size:14px}
   a{color:var(--link)}
@@ -240,7 +387,7 @@ function page(imgVersion) {
     <p>View this page <a href="card.png">as an image</a></p>
   </header>
   <section class="headlines">${headlines.map((x) => `
-    <p>${md2html(x.text)}${x.aside ? `<small>(${esc(x.aside)})</small>` : ''}</p>`).join('')}
+    <p>${segHtml(x.segs)}${x.aside ? `<small>(${esc(x.aside)})</small>` : ''}</p>`).join('')}
   </section>
   <div class="grid">
     <section>
@@ -249,14 +396,14 @@ function page(imgVersion) {
         <tbody>${ruleRows}
         </tbody>
       </table>
+      <ul class="notes">
+        ${C.notes.map((n) => `<li>${md2html(n)}</li>`).join('\n        ')}
+      </ul>
     </section>
     <section>
       <h2>Which platform is my CPU?</h2>${platList}
     </section>
   </div>
-  <section class="notes">
-    ${C.notes.map((n) => `<p>${md2html(n)}</p>`).join('\n    ')}
-  </section>
   <section>
     <details open>
       <summary>Full table by platform</summary>

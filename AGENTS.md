@@ -30,7 +30,13 @@ A static page plus a Discord embed image: for each video codec, the minimum Inte
 - **Edit data, not prose.** The encode/decode sentences and headlines are generated from `platforms[].s` by `rule()` in `build.mjs`. Never hard-code a platform name into a sentence.
 - Keep `platforms` **oldest first within each `line`** (`core`, `low`, `arc`); `rule()` relies on that order.
 - Support values: `'full'` (encode + decode), `'dec'` (decode only), `'hyb'` (Linux hybrid only, treated as unsupported), or leave the codec out.
-- `SITE_URL` default in `build.mjs` is the production URL. Cloudflare **ignores dashboard environment variables** because `wrangler.toml` exists, so change the default there if the domain changes.
+- `cpuGen` (Core line only) drives the yellow generation superscripts (small, not bold) in the encode/decode table (`genTags()` in `build.mjs`; the tag sits on the platform name: "Meteor Lake ᵁˡᵗʳᵃ ¹⁺ or newer") and in "Which platform is my CPU?". The summary sentences at the top show no generation tags. Keep it on every Core platform. `gpu` is the graphics generation: never show it as if it were the CPU generation.
+- "Which platform is my CPU?" groups neighbouring platforms with the same `cpuGen` (`platformGroups()`), and lists `cpus` one form factor per line (label left out when there is only one).
+- Text wrapping in the image (`segText()`): lines only break after a space, so commas and superscripts stay with the word before them, and each rule part (`part` id from `joinParts()`) never wraps inside: "Tiger Lake ¹¹ᵗʰ – Alder/Raptor Lake ¹⁴ᵗʰ" stays on one line. The table columns must be wide enough for the longest part. Don't position superscripts with `top` offsets; they overlap when a line wraps.
+- Each cell: one line per platform range (`partLines()`), then `Low-power:` and `Arc:` on their own lines. A merged row's low-power difference goes on a second line under the low-power text (`low.more`).
+- Neighbouring rows of one codec family (`<name> <n>-bit`) are merged automatically by `mergeRows()` when their Core and Arc requirements match for encode and decode (e.g. "VP9 8/10-bit"); a low-power difference is shown on its own line. Keep codec names in the `<name> <n>-bit` form so this keeps working. The full table on the page always keeps every codec as its own column.
+- Colours are fixed in `P` in `build.mjs`: encode = green, decode = blue (`link`), CPU generation = yellow (`gen`), sub-section headers = pink (`section`). Keep the headlines' "encode"/"decode" words in the same colours as the table.
+- `PROD_URL` in `build.mjs` is the production URL. Cloudflare **ignores dashboard environment variables** because `wrangler.toml` exists, so change the default there if the domain changes.
 - Keep `meta.source.url` pointing at the exact Wikipedia revision (`oldid`) the data matches, and keep the CC BY-SA attribution on the page and image.
 
 ## Refreshing from Wikipedia
@@ -41,7 +47,7 @@ A static page plus a Discord embed image: for each video codec, the minimum Inte
 4. Map cells: `{{Yes}}` → `'full'`; `{{Partial|Decode}}` → `'dec'`; anything "on Linux only" (hybrid driver) → `'hyb'`; `{{No}}` → omit. Chroma limits and footnotes (4:2:0 only, "Encode 4:2:0 only") go in `notes`, not in `s`.
 5. Columns map to ids: MPEG-2 `mpeg2`, AVC 8/10-bit `h264`/`h264_10`, VC-1 `vc1`, JPEG `jpeg`, VP8 `vp8`, HEVC 8/10/12-bit `hevc8`/`hevc10`/`hevc12`, VP9 8/10/12-bit `vp9_8`/`vp9_10`/`vp9_12`, AV1 `av1`, VVC `vvc`. Cantiga and Clarkdale/Arrandale are left out on purpose (pre-Quick Sync).
 6. Update `platforms`, the snapshot in `docs/wikipedia-table.wiki` (keep its header comment) and the `oldid` in `meta.source.url`.
-7. If a new platform appears, add example CPUs to `cpus` from Intel's own specs.
+7. If a new platform appears, add example CPUs to `cpus` from Intel's own specs. Only list models that have integrated graphics: for Xeons that means E3-12x5/12x6 or E-2xxxG, never series names.
 
 ## Build and check
 
@@ -50,7 +56,7 @@ npm ci
 npm run build
 ```
 
-- Look at `dist/card.png` after every change; the build doesn't check the layout. The image is 1600 px wide and grows in height.
+- Look at `dist/card.png` after every change; the build doesn't check the layout. The image is 1800 px wide and grows in height.
 - Satori gotchas: every element with children needs `display: 'flex'`; the padded root needs `boxSizing: 'border-box'`; the bundled Inter font is Latin-only, so emoji and symbols like ⚠ or ✓ won't render (`≈` is mapped to `~`).
 - Discord caches previews per URL. The `?v=<hash>` on `og:image` changes when the image changes, but already-posted links keep the old preview.
 
